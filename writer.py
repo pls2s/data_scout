@@ -38,7 +38,7 @@ class WriterState:
 class Writer:
     """Deterministic report writer for offline research results.
 
-    Input forms:
+    Inputs:
     - {"question": "...", "mode": "quick|standard|deep"} -> emit a tool request JSON.
     - {"tool": "crossref|datacite", "query": "...", "results": [...]} -> render Markdown.
     - {"state": {...}} -> resume from serializable state.
@@ -58,18 +58,14 @@ class Writer:
         if self._needs_tool_request(payload):
             return json.dumps(self._tool_request(payload), ensure_ascii=False, separators=(",", ":"))
         state = self._state(payload)
-        if not (state.question or state.query or state.tool):
+        if not (state.question or state.query or state.tool or self._extract_results(payload) is not None):
             return self._invalid()
         state.records, state.rejected = self.collect(self._extract_results(payload))
         return self.report(state)
 
     def collect(self, results: Any) -> tuple[list[WriterRecord], list[WriterRecord]]:
         items = results if isinstance(results, list) else []
-        if pd is not None:
-            frame = pd.DataFrame(items) if items else pd.DataFrame(columns=["title", "url", "year", "source"])
-            rows = frame.to_dict(orient="records") if not frame.empty else []
-        else:
-            rows = list(items)
+        rows = pd.DataFrame(items).to_dict(orient="records") if pd is not None and items else list(items)
         records: list[WriterRecord] = []
         rejected: list[WriterRecord] = []
         seen: set[str] = set()
@@ -98,22 +94,18 @@ class Writer:
             "",
             "## Research Objectives",
             "- Determine whether the supplied evidence supports the research question.",
-            "- Summarize supplied evidence.",
-            "- Remove duplicate records while preserving provenance.",
             "",
             "## Methodology",
             "- Deterministic offline processing of provided JSON results.",
             "- Duplicate removal, provenance preservation, and evidence-gap checks.",
-            "- No invented scores or citations.",
             "",
             "## Key Findings",
         ]
         if records:
             lines.append(f"- {len(records)} unique results were available for review.")
-            if rejected:
-                dupes = sum(1 for r in rejected if r.rejected_reason == "duplicate url")
-                if dupes:
-                    lines.append(f"- {dupes} duplicate record{'s' if dupes != 1 else ''} were rejected.")
+            dupes = sum(1 for r in rejected if r.rejected_reason == "duplicate url")
+            if dupes:
+                lines.append(f"- {dupes} duplicate record{'s' if dupes != 1 else ''} were rejected.")
         else:
             lines.append("- No findings can be verified from empty results.")
         lines += [
@@ -192,17 +184,17 @@ class Writer:
         return bool(self._question(payload) and not self._tool(payload) and "results" not in payload and "state" not in payload)
 
     def _tool_request(self, payload: dict[str, Any]) -> dict[str, str]:
-        return {"tool": self._choose_tool(self._question(payload)), "query": self._question(payload)}
+        question = self._question(payload)
+        return {"tool": self._choose_tool(question), "query": question}
 
     def _choose_tool(self, question: str) -> str:
         q = question.lower()
         thai = any("\u0e00" <= ch <= "\u0e7f" for ch in question)
-        return "datacite" if thai or any(k in q for k in ("dataset", "dataset", "statistics", "สถิติ", "ข้อมูล")) else "crossref"
+        return "datacite" if thai or any(k in q for k in ("dataset", "statistics", "สถิติ", "ข้อมูล")) else "crossref"
 
     def _state(self, payload: dict[str, Any]) -> WriterState:
         raw = payload.get("state") if isinstance(payload.get("state"), dict) else payload
-        state = WriterState(question=self._clean(raw.get("question")), tool=self._tool(raw), query=self._clean(raw.get("query")), mode=self._mode(raw.get("mode")), iteration=int(raw.get("iteration") or 0))
-        return state
+        return WriterState(question=self._clean(raw.get("question")), tool=self._tool(raw), query=self._clean(raw.get("query")), mode=self._mode(raw.get("mode")), iteration=int(raw.get("iteration") or 0))
 
     def _extract_results(self, payload: dict[str, Any]) -> Any:
         return payload.get("results", [])

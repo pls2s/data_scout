@@ -16,7 +16,6 @@ except Exception:  # pragma: no cover
     pd = None  # type: ignore
 
 SUPPORTED_TOOLS = {"crossref", "datacite"}
-MAX_ITERATIONS = 3
 URL_RE = re.compile(r"https?://\S+", re.I)
 YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 
@@ -46,45 +45,36 @@ class AnalystState:
 class Analyst:
     """Deterministic offline analysis for supplied research results.
 
-    Input forms:
+    Inputs:
+    - {"question": "..."} -> compact tool-request JSON.
     - {"tool": "crossref|datacite", "query": "...", "results": [...]} -> Markdown report.
     - {"state": {...}} -> resume from serializable state.
-    - {"question": "..."} -> tool request passthrough for the orchestrator.
 
     The module never performs live network access and never invents citations.
-    It preserves provenance, removes duplicate URLs, marks malformed records as
-    rejected, and reports evidence gaps explicitly.
+    It preserves provenance, removes duplicate URLs, rejects malformed rows,
+    and reports evidence gaps explicitly.
     """
 
-    def __init__(self, max_iterations: int = MAX_ITERATIONS) -> None:
+    def __init__(self, max_iterations: int = 3) -> None:
         self.max_iterations = max_iterations
 
     def run(self, raw_input: str) -> str:
         payload = self._parse(raw_input)
         if not isinstance(payload, dict):
             return self._invalid()
-
         if self._needs_tool_request(payload):
             question = self._question(payload)
             tool = self._choose_tool(question)
             return json.dumps({"tool": tool, "query": question}, ensure_ascii=False, separators=(",", ":"))
-
         state = self._state(payload)
-        if not state.question and not state.query and not state.tool:
+        if not (state.question or state.query or state.tool):
             return self._invalid()
-
-        results = self._extract_results(payload)
-        state.records, state.rejected = self.collect(results)
+        state.records, state.rejected = self.collect(self._extract_results(payload))
         return self.report(state)
 
     def collect(self, results: Any) -> tuple[list[AnalystRecord], list[AnalystRecord]]:
         items = results if isinstance(results, list) else []
-        if pd is not None:
-            frame = pd.DataFrame(items) if items else pd.DataFrame(columns=["title", "url", "year", "source"])
-            rows = frame.to_dict(orient="records") if not frame.empty else []
-        else:
-            rows = list(items)
-
+        rows = pd.DataFrame(items).to_dict(orient="records") if pd is not None and items else list(items)
         records: list[AnalystRecord] = []
         rejected: list[AnalystRecord] = []
         seen: set[str] = set()
@@ -104,79 +94,50 @@ class Analyst:
     def report(self, state: AnalystState) -> str:
         records = state.records
         rejected = state.rejected
-        lines = ["# Research Title", "", "## Executive Summary"]
-        if not records:
-            lines.append("Missing data: no search results were supplied.")
-        else:
-            lines.append(f"Verified observations only: {len(records)} unique sources retained after duplicate URL removal.")
-
+        lines = [
+            "# Research Title",
+            "",
+            "## Executive Summary",
+        ]
+        lines.append("Missing data: no search results were supplied." if not records else f"Verified observations only: {len(records)} unique sources retained after duplicate URL removal.")
         lines += [
             "",
             "## Research Objectives",
             "- Determine whether the supplied evidence supports the research question.",
-        ]
-        if state.question:
-            lines.append(f"- Research question: {state.question}")
-        if state.tool:
-            lines.append(f"- Tool context: {state.tool}")
-
-        lines += [
             "",
             "## Methodology",
             "- Deterministic offline processing of provided JSON results.",
             "- Duplicate removal, provenance preservation, and evidence-gap checks.",
-            "- No invented scores or citations.",
         ]
-
         lines.append("")
         lines.append("## Key Findings")
+        lines.append("- No findings can be verified from empty results." if not records else f"- {len(records)} unique results were available for review.")
         if not records:
-            lines.append("- No findings can be verified from empty results.")
-        else:
-            lines.append(f"- {len(records)} unique results were available for review.")
-            if rejected:
-                lines.append(f"- {len(rejected)} duplicate or malformed records were rejected.")
-            if self._source_drift(records):
-                lines.append("- Source metadata varies across records; treat comparison cautiously.")
-
+            pass
+        elif rejected:
+            lines.append(f"- {len(rejected)} duplicate or malformed records were rejected.")
         lines += [
             "",
             "## Data Analysis",
             f"- Records processed: {len(records) + len(rejected)}",
             f"- Unique records: {len(records)}",
             f"- Rejected records: {len(rejected)}",
+            "",
+            "## Source Comparison",
         ]
-        years = self._year_summary(records)
-        if years:
-            lines.extend(years)
-
-        lines += ["", "## Source Comparison"]
         comparison = self._source_comparison(records)
         lines.extend(comparison if comparison else ["- No sources available for comparison."])
-
-        lines += ["", "## Evidence Quality"]
-        lines.append(self._evidence_quality(records))
-
-        lines += [
-            "",
-            "## Limitations",
-            "- No abstract or full-text content supplied.",
-            "- Metadata alone is not treated as full evidence.",
-        ]
-        if not records:
-            lines.append("- Missing search results.")
-        if not self._supports_live_search(state):
-            lines.append("- No live search is performed in this environment.")
-
+        lines += ["", "## Evidence Quality", self._evidence_quality(records), "", "## Limitations"]
+        lines.append("- Missing search results." if not records else "- No abstract or full-text content supplied.")
+        lines.append("- No live search is performed in this environment.")
         lines += [
             "",
             "## Recommendations",
-            self._recommendation(records),
+            "- Supply source results or resubmit with offline fixtures." if not records else "- Provide full-text or richer metadata for deeper analysis.",
             "",
             "## References",
         ]
-        refs = self._references(records)
-        lines.extend(refs if refs else ["- None."])
+        lines.extend(self._references(records) if records else ["- None."])
         return "\n".join(lines)
 
     def _parse(self, raw_input: str) -> Any:
@@ -194,9 +155,7 @@ class Analyst:
     def _clean(self, value: Any) -> str:
         if value is None:
             return ""
-        if isinstance(value, str):
-            return value.strip()
-        return str(value).strip()
+        return value.strip() if isinstance(value, str) else str(value).strip()
 
     def _question(self, payload: dict[str, Any]) -> str:
         for key in ("question", "query", "research_question"):
@@ -229,8 +188,7 @@ class Analyst:
         return state
 
     def _extract_results(self, payload: dict[str, Any]) -> list[Any]:
-        results = payload.get("results")
-        return results if isinstance(results, list) else []
+        return payload.get("results") if isinstance(payload.get("results"), list) else []
 
     def _normalize_row(self, row: Any) -> AnalystRecord:
         data = row if isinstance(row, dict) else {}
@@ -262,19 +220,6 @@ class Analyst:
         except Exception:
             return 0
 
-    def _source_drift(self, records: list[AnalystRecord]) -> bool:
-        sources = {r.source.lower() for r in records if r.source}
-        return len(sources) > 1
-
-    def _year_summary(self, records: list[AnalystRecord]) -> list[str]:
-        years = [int(r.year) for r in records if self._clean(r.year).isdigit()]
-        if not years:
-            return []
-        if np is not None:
-            arr = np.array(years)
-            return [f"- Publication year range: {int(arr.min())} to {int(arr.max())}"]
-        return [f"- Publication year range: {min(years)} to {max(years)}"]
-
     def _source_comparison(self, records: list[AnalystRecord]) -> list[str]:
         if len(records) < 2:
             return []
@@ -289,14 +234,7 @@ class Analyst:
             return "- Evidence insufficient."
         if len(records) == 1:
             return "- Low: single source metadata only; full-text evidence unavailable."
-        if self._source_drift(records):
-            return "- Moderate: source metadata only; full-text evidence unavailable."
-        return "- Moderate: multiple metadata records available, but full-text evidence unavailable."
-
-    def _recommendation(self, records: list[AnalystRecord]) -> str:
-        if not records:
-            return "- Supply source results or resubmit with offline fixtures."
-        return "- Provide full-text or richer metadata for deeper analysis."
+        return "- Moderate: source metadata only; full-text evidence unavailable."
 
     def _references(self, records: list[AnalystRecord]) -> list[str]:
         refs: list[str] = []
@@ -304,12 +242,8 @@ class Analyst:
         for rec in records:
             if rec.url and rec.url not in seen:
                 seen.add(rec.url)
-                label = rec.title or rec.source or "Untitled"
-                refs.append(f"- {label} — {rec.url}")
+                refs.append(f"- {rec.title or rec.source or 'Untitled'} — {rec.url}")
         return refs
-
-    def _supports_live_search(self, state: AnalystState) -> bool:
-        return False
 
 
 def analyze(raw_input: str) -> str:

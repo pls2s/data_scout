@@ -187,7 +187,6 @@ class Verifier:
             "## Methodology",
             "- Deterministic offline processing of provided JSON results.",
             "- Duplicate removal, provenance preservation, and evidence-gap checks.",
-            "- Metadata-only records are not treated as full-text evidence.",
             "",
             "## Key Findings",
         ]

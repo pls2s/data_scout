@@ -5,7 +5,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-import pandas as pd
+try:
+    import pandas as pd  # type: ignore
+except Exception:  # pragma: no cover
+    pd = None  # type: ignore
 
 SUPPORTED_TOOLS = {"crossref", "datacite"}
 MAX_ITERATIONS = 3
@@ -38,14 +41,14 @@ class CollectorState:
 class Collector:
     """Deterministic offline collector.
 
-    Input forms:
-    - {"tool": "crossref|datacite", "query": "...", "results": [...]} -> normalize results.
+    Inputs:
+    - {"question": "...", "mode": "quick|standard|deep"} -> emit tool request JSON.
+    - {"tool": "crossref|datacite", "query": "...", "results": [...]} -> Markdown report.
     - {"state": {...}} -> resume from serializable state.
-    - {"question": "..."} -> pass-through tool request helper.
 
     The collector never performs live network access and never invents citations.
-    It preserves original source metadata, removes duplicate URLs, and marks
-    malformed or incomplete records as rejected.
+    It preserves source metadata, removes duplicate URLs, and marks malformed or
+    incomplete records as rejected.
     """
 
     def __init__(self, max_iterations: int = MAX_ITERATIONS) -> None:
@@ -55,30 +58,24 @@ class Collector:
         payload = self._parse(raw_input)
         if not isinstance(payload, dict):
             return self._invalid()
-
         if self._needs_tool_request(payload):
             return json.dumps(self._tool_request(payload), ensure_ascii=False, separators=(",", ":"))
-
         state = self._state(payload)
-        if not state.question and not state.query and not state.tool:
+        if not (state.question or state.query or state.tool):
             return self._invalid()
-
         results = self._extract_results(payload)
         state.records, state.rejected = self.collect(results)
-        return json.dumps(self._render_state(state), ensure_ascii=False, separators=(",", ":"))
+        return self.report(state)
 
     def collect(self, results: Any) -> tuple[list[CollectedRecord], list[CollectedRecord]]:
-        items = results if isinstance(results, list) else []
-        frame = pd.DataFrame(items) if items else pd.DataFrame(columns=["title", "url", "year", "source"])
+        rows = results if isinstance(results, list) else []
+        if pd is not None and rows:
+            rows = pd.DataFrame(rows).to_dict(orient="records")
         records: list[CollectedRecord] = []
         rejected: list[CollectedRecord] = []
         seen: set[str] = set()
-
-        if frame.empty:
-            return records, rejected
-
-        for row in frame.to_dict(orient="records"):
-            rec = self._normalize_row(row)
+        for row in rows:
+            rec = self._normalize_row(row if isinstance(row, dict) else {})
             if rec.rejected_reason:
                 rejected.append(rec)
                 continue
@@ -125,7 +122,8 @@ class Collector:
             "## Source Comparison",
         ]
         if len(records) >= 2:
-            lines.append(f"- {records[0].title or 'Source 1'} ({records[0].year or 'n.d.'}) vs {records[1].title or 'Source 2'} ({records[1].year or 'n.d.'})")
+            a, b = records[0], records[1]
+            lines.append(f"- {a.title or 'Source 1'} ({a.year or 'n.d.'}) vs {b.title or 'Source 2'} ({b.year or 'n.d.'})")
         else:
             lines.append("- No sources available for comparison.")
         lines += [
@@ -153,8 +151,11 @@ class Collector:
         return "\n".join(lines)
 
     def _parse(self, raw_input: str) -> Any:
+        text = (raw_input or "").strip()
+        if not text:
+            return None
         try:
-            return json.loads((raw_input or "").strip()) if (raw_input or "").strip() else None
+            return json.loads(text)
         except Exception:
             return None
 
@@ -166,8 +167,7 @@ class Collector:
 
     def _tool_request(self, payload: dict[str, Any]) -> dict[str, str]:
         query = self._clean(payload.get("question") or payload.get("query") or payload.get("research_question"))
-        tool = self._choose_tool(query, self._clean(payload.get("mode")))
-        return {"tool": tool, "query": query}
+        return {"tool": self._choose_tool(query, self._clean(payload.get("mode"))), "query": query}
 
     def _choose_tool(self, query: str, mode: str = "standard") -> str:
         text = query.lower()
@@ -175,25 +175,25 @@ class Collector:
             return "datacite"
         if mode == "quick":
             return "crossref"
-        return "datacite" if any(ch in text for ch in ("ส", "ถ", "ิ")) and not any(tok in text for tok in ("research", "paper")) else "crossref"
+        return "datacite" if any(ord(ch) > 127 for ch in text) and not any(tok in text for tok in ("research", "paper")) else "crossref"
 
     def _needs_tool_request(self, payload: dict[str, Any]) -> bool:
         return bool(self._clean(payload.get("question") or payload.get("query"))) and not isinstance(payload.get("results"), list) and not self._clean(payload.get("tool"))
 
     def _state(self, payload: dict[str, Any]) -> CollectorState:
         state = payload.get("state") if isinstance(payload.get("state"), dict) else payload
+        notes = state.get("notes") if isinstance(state, dict) and isinstance(state.get("notes"), list) else []
         return CollectorState(
-            question=self._clean(state.get("question")),
-            tool=self._clean(state.get("tool")),
-            query=self._clean(state.get("query")),
-            mode=self._clean(state.get("mode")) or "standard",
-            iteration=self._int(state.get("iteration")),
-            notes=[self._clean(x) for x in state.get("notes", []) if self._clean(x)] if isinstance(state.get("notes"), list) else [],
+            question=self._clean(state.get("question")) if isinstance(state, dict) else "",
+            tool=self._clean(state.get("tool")) if isinstance(state, dict) else "",
+            query=self._clean(state.get("query")) if isinstance(state, dict) else "",
+            mode=self._clean(state.get("mode")) or "standard" if isinstance(state, dict) else "standard",
+            iteration=self._int(state.get("iteration")) if isinstance(state, dict) else 0,
+            notes=[self._clean(x) for x in notes if self._clean(x)],
         )
 
     def _extract_results(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
-        results = payload.get("results")
-        return results if isinstance(results, list) else []
+        return payload.get("results") if isinstance(payload.get("results"), list) else []
 
     def _normalize_row(self, row: dict[str, Any]) -> CollectedRecord:
         raw = dict(row)
@@ -205,7 +205,7 @@ class Collector:
             return CollectedRecord(title=title, url=url, year=year, source=source, raw=raw, rejected_reason="missing title or url")
         if not URL_RE.search(url):
             return CollectedRecord(title=title, url=url, year=year, source=source, raw=raw, rejected_reason="invalid url")
-        if source and source not in SUPPORTED_TOOLS and source.lower() not in SUPPORTED_TOOLS:
+        if source and source.lower() not in SUPPORTED_TOOLS:
             source = source or "untrusted"
         return CollectedRecord(title=title, url=url, year=year, source=source, raw=raw)
 
