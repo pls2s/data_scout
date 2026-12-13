@@ -14,7 +14,7 @@ YEAR_RE = re.compile(r"(19|20)\d{2}")
 
 
 try:
-    from .schemas import load as load_payload, request as build_request, summarize as schema_summarize
+    from .schemas import load as load_payload, request as build_request
 except Exception:
     def load_payload(raw: Any) -> dict[str, Any] | None:
         if raw is None:
@@ -34,10 +34,6 @@ except Exception:
         question = _text(payload.get("question") or payload.get("query") or payload.get("research_question"))
         tool = _choose_tool(question, _mode(payload.get("mode")))
         return {"tool": tool, "query": question}
-
-    def schema_summarize(items: Any) -> dict[str, int]:
-        keep, rejected = _collect(items)
-        return {"records": len(keep), "rejected": len(rejected), "duplicates": sum(1 for r in rejected if r.rejected_reason == "duplicate_url")}
 
 
 @dataclass
@@ -97,14 +93,6 @@ def _year(value: Any) -> str:
     return m.group(0) if m else text
 
 
-def _parse_json(raw: str) -> dict[str, Any] | None:
-    try:
-        data = json.loads(raw)
-    except Exception:
-        return None
-    return data if isinstance(data, dict) else None
-
-
 def _record(item: Any) -> Record:
     if not isinstance(item, dict):
         return Record(raw={"value": item}, rejected_reason="non_mapping")
@@ -143,8 +131,6 @@ def _collect(items: Any) -> tuple[list[Record], list[Record]]:
 
 def _state_from(payload: dict[str, Any]) -> State:
     state_payload = payload.get("state") if isinstance(payload.get("state"), dict) else payload
-    mode = _mode(state_payload.get("mode"))
-    tool = _tool(state_payload.get("tool"))
     try:
         iteration = int(state_payload.get("iteration", 0))
     except Exception:
@@ -152,9 +138,9 @@ def _state_from(payload: dict[str, Any]) -> State:
     notes = state_payload.get("notes") if isinstance(state_payload.get("notes"), list) else []
     return State(
         question=_text(state_payload.get("question") or state_payload.get("research_question") or state_payload.get("query")),
-        tool=tool,
+        tool=_tool(state_payload.get("tool")),
         query=_text(state_payload.get("query") or state_payload.get("question") or state_payload.get("research_question")),
-        mode=mode,
+        mode=_mode(state_payload.get("mode")),
         iteration=max(0, min(iteration, MAX_ITERATIONS)),
         notes=[_text(x) for x in notes if _text(x)],
     )
