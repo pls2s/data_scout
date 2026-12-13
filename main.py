@@ -129,10 +129,6 @@ def _deduplicate(records: list[ResearchRecord]) -> tuple[list[ResearchRecord], l
     return unique, rejected
 
 
-def _report_title(_: ResearchState) -> str:
-    return "Research Title"
-
-
 def _source_comparison(records: list[ResearchRecord]) -> list[str]:
     if len(records) < 2:
         return ["No sources available for comparison."]

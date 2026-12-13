@@ -6,16 +6,6 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-try:
-    import pandas as pd  # type: ignore
-except Exception:  # pragma: no cover
-    pd = None  # type: ignore
-
-try:
-    import numpy as np  # type: ignore
-except Exception:  # pragma: no cover
-    np = None  # type: ignore
-
 SUPPORTED_MODES = {"quick", "standard", "deep"}
 SUPPORTED_TOOLS = {"crossref", "datacite"}
 MAX_ITERATIONS = 3

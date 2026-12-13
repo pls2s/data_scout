@@ -45,10 +45,10 @@ class AnalystState:
 class Analyst:
     """Deterministic offline analysis for supplied research results.
 
-    Inputs:
-    - {"question": "..."} -> compact tool-request JSON.
-    - {"tool": "crossref|datacite", "query": "...", "results": [...]} -> Markdown report.
-    - {"state": {...}} -> resume from serializable state.
+    Usage:
+    - {"question":"..."} -> emit a compact tool-request JSON.
+    - {"tool":"crossref|datacite","query":"...","results":[...]} -> return a Markdown report.
+    - {"state":{...}} -> resume from serializable state.
 
     The module never performs live network access and never invents citations.
     It preserves provenance, removes duplicate URLs, rejects malformed rows,
@@ -112,9 +112,7 @@ class Analyst:
         lines.append("")
         lines.append("## Key Findings")
         lines.append("- No findings can be verified from empty results." if not records else f"- {len(records)} unique results were available for review.")
-        if not records:
-            pass
-        elif rejected:
+        if records and rejected:
             lines.append(f"- {len(rejected)} duplicate or malformed records were rejected.")
         lines += [
             "",

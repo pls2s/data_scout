@@ -18,7 +18,6 @@ except Exception:  # pragma: no cover
 SUPPORTED_MODES = {"quick", "standard", "deep"}
 SUPPORTED_TOOLS = {"crossref", "datacite"}
 MAX_ITERATIONS = 3
-URL_RE = re.compile(r"https?://\S+", re.I)
 THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
 YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 
@@ -64,16 +63,12 @@ class Researcher:
         payload = self._parse(raw_input)
         if not isinstance(payload, dict):
             return self._invalid()
-
         if self._needs_tool_request(payload):
             question = self._question(payload)
-            mode = self._mode(payload.get("mode"))
-            return json.dumps(self._tool_request(question, mode), ensure_ascii=False, separators=(",", ":"))
-
+            return json.dumps(self._tool_request(question, self._mode(payload.get("mode"))), ensure_ascii=False, separators=(",", ":"))
         state = self._state(payload)
         if not state.question and not state.query:
             return self._invalid()
-
         self._augment_state(state, payload)
         return self._report(state)
 
@@ -209,17 +204,8 @@ class Researcher:
         processed = len(state.records) + len(state.rejected)
         unique = len(state.records)
         rejected = len(state.rejected)
-        lines = [
-            "# Research Title",
-            "",
-            "## Executive Summary",
-        ]
-        if unique == 0:
-            lines.append("Missing data: no search results were supplied.")
-        elif rejected:
-            lines.append(f"Verified observations only: {unique} unique sources retained after duplicate URL removal.")
-        else:
-            lines.append(f"Verified observations only: {unique} unique sources retained.")
+        lines = ["# Research Title", "", "## Executive Summary"]
+        lines.append("Missing data: no search results were supplied." if unique == 0 else f"Verified observations only: {unique} unique sources retained after duplicate URL removal.")
         lines += [
             "",
             "## Research Objectives",
@@ -261,23 +247,14 @@ class Researcher:
         lines += [
             "",
             "## Evidence Quality",
-        ]
-        lines.append("- Evidence insufficient." if unique == 0 else "- Moderate: source metadata only; full-text evidence unavailable.")
-        lines += [
+            "- Evidence insufficient." if unique == 0 else "- Moderate: source metadata only; full-text evidence unavailable.",
             "",
             "## Limitations",
-        ]
-        if unique == 0:
-            lines.append("- Missing search results.")
-        else:
-            lines.append("- No abstract or full-text content supplied.")
-        lines.append("- No live search is performed in this environment.")
-        lines += [
+            "- Missing search results." if unique == 0 else "- No abstract or full-text content supplied.",
+            "- No live search is performed in this environment.",
             "",
             "## Recommendations",
-        ]
-        lines.append("- Supply source results or resubmit with offline fixtures." if unique == 0 else "- Provide full-text or richer metadata for deeper analysis.")
-        lines += [
+            "- Supply source results or resubmit with offline fixtures." if unique == 0 else "- Provide full-text or richer metadata for deeper analysis.",
             "",
             "## References",
         ]

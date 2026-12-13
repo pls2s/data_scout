@@ -187,7 +187,7 @@ class Collector:
             question=self._clean(state.get("question")) if isinstance(state, dict) else "",
             tool=self._clean(state.get("tool")) if isinstance(state, dict) else "",
             query=self._clean(state.get("query")) if isinstance(state, dict) else "",
-            mode=self._clean(state.get("mode")) or "standard" if isinstance(state, dict) else "standard",
+            mode=(self._clean(state.get("mode")) or "standard") if isinstance(state, dict) else "standard",
             iteration=self._int(state.get("iteration")) if isinstance(state, dict) else 0,
             notes=[self._clean(x) for x in notes if self._clean(x)],
         )
@@ -205,8 +205,6 @@ class Collector:
             return CollectedRecord(title=title, url=url, year=year, source=source, raw=raw, rejected_reason="missing title or url")
         if not URL_RE.search(url):
             return CollectedRecord(title=title, url=url, year=year, source=source, raw=raw, rejected_reason="invalid url")
-        if source and source.lower() not in SUPPORTED_TOOLS:
-            source = source or "untrusted"
         return CollectedRecord(title=title, url=url, year=year, source=source, raw=raw)
 
     def _year(self, value: Any) -> str:
