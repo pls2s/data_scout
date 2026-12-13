@@ -11,8 +11,41 @@ SUPPORTED_TOOLS = {"crossref", "datacite"}
 MAX_ITERATIONS = 3
 
 
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    return value.strip() if isinstance(value, str) else str(value).strip()
+
+
+def _parse_json(raw: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _year(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    text = _text(value)
+    match = re.search(r"(19|20)\d{2}", text)
+    return match.group(0) if match else text
+
+
+def _choose_tool(question: str, mode: str) -> str:
+    if mode == "deep":
+        return "crossref"
+    q = question.lower()
+    if re.search(r"[\u0E00-\u0E7F]", question) or any(w in q for w in ("สถิติ", "statistics", "statistic", "dataset", "data")):
+        return "datacite"
+    return "crossref"
+
+
 @dataclass
-class ResearchRecord:
+class Record:
     title: str = ""
     url: str = ""
     year: str = ""
@@ -22,124 +55,90 @@ class ResearchRecord:
 
 
 @dataclass
-class ResearchState:
+class State:
     question: str = ""
-    tool: str | None = None
+    tool: str = ""
     query: str = ""
     mode: str = "standard"
     iteration: int = 0
-    records: list[ResearchRecord] = field(default_factory=list)
-    rejected: list[ResearchRecord] = field(default_factory=list)
+    records: list[Record] = field(default_factory=list)
+    rejected: list[Record] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
-def _read_stdin() -> str:
-    return sys.stdin.read()
-
-
-def _safe_json_loads(text: str) -> Any:
-    try:
-        return json.loads(text)
-    except Exception:
-        return None
-
-
-def _is_mapping(value: Any) -> bool:
-    return isinstance(value, dict)
-
-
-def _normalize_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value.strip()
-    return str(value).strip()
-
-
-def _normalize_year(value: Any) -> str:
-    if value is None or isinstance(value, bool):
-        return ""
-    if isinstance(value, int):
-        return str(value)
-    text = _normalize_text(value)
-    m = re.search(r"(19|20)\d{2}", text)
-    return m.group(0) if m else text
-
-
-def _choose_tool(question: str, mode: str) -> str:
-    q = question.lower()
-    if mode == "deep":
-        return "crossref"
-    if any(token in q for token in ("สถิติ", "statistic", "statistics", "dataset", "ข้อมูล")):
-        return "datacite"
-    if re.search(r"[\u0E00-\u0E7F]", question):
-        return "datacite"
-    return "crossref"
-
-
-def _build_tool_request(question: str, mode: str) -> dict[str, str]:
-    return {"tool": _choose_tool(question, mode), "query": question}
-
-
-def _coerce_state(payload: dict[str, Any]) -> ResearchState:
-    question = _normalize_text(payload.get("question") or payload.get("query") or payload.get("research_question"))
-    tool = _normalize_text(payload.get("tool")) or None
-    query = _normalize_text(payload.get("query") or question)
-    mode = _normalize_text(payload.get("mode") or "standard").lower()
+def _state_from(payload: dict[str, Any]) -> State:
+    mode = _text(payload.get("mode") or "standard").lower()
     if mode not in SUPPORTED_MODES:
         mode = "standard"
+    tool = _text(payload.get("tool")).lower()
+    if tool not in SUPPORTED_TOOLS:
+        tool = ""
     try:
         iteration = int(payload.get("iteration", 0))
     except Exception:
         iteration = 0
-    return ResearchState(question=question, tool=tool, query=query, mode=mode, iteration=max(0, min(iteration, MAX_ITERATIONS)))
+    return State(
+        question=_text(payload.get("question") or payload.get("research_question") or payload.get("query")),
+        tool=tool,
+        query=_text(payload.get("query") or payload.get("question") or payload.get("research_question")),
+        mode=mode,
+        iteration=max(0, min(iteration, MAX_ITERATIONS)),
+        notes=[_text(x) for x in payload.get("notes", []) if _text(x)],
+    )
 
 
-def _record_from_item(item: Any) -> ResearchRecord:
-    if not _is_mapping(item):
-        return ResearchRecord(rejected_reason="non_mapping", raw={"value": item})
-    return ResearchRecord(
-        title=_normalize_text(item.get("title")),
-        url=_normalize_text(item.get("url")),
-        year=_normalize_year(item.get("year")),
-        source=_normalize_text(item.get("source")),
+def _record(item: Any) -> Record:
+    if not isinstance(item, dict):
+        return Record(raw={"value": item}, rejected_reason="non_mapping")
+    return Record(
+        title=_text(item.get("title")),
+        url=_text(item.get("url")),
+        year=_year(item.get("year")),
+        source=_text(item.get("source")),
         raw=dict(item),
     )
 
 
-def _deduplicate(records: list[ResearchRecord]) -> tuple[list[ResearchRecord], list[ResearchRecord]]:
+def _collect(items: Any) -> tuple[list[Record], list[Record]]:
+    rows = items if isinstance(items, list) else []
+    unique: list[Record] = []
+    rejected: list[Record] = []
     seen: set[str] = set()
-    unique: list[ResearchRecord] = []
-    rejected: list[ResearchRecord] = []
-    for record in records:
-        if record.rejected_reason:
-            rejected.append(record)
+    for item in rows:
+        rec = _record(item)
+        if rec.rejected_reason:
+            rejected.append(rec)
             continue
-        if not record.url:
-            record.rejected_reason = "missing_url"
-            rejected.append(record)
+        if not rec.url:
+            rec.rejected_reason = "missing_url"
+            rejected.append(rec)
             continue
-        key = record.url.strip().lower()
+        key = rec.url.lower()
         if key in seen:
-            record.rejected_reason = "duplicate_url"
-            rejected.append(record)
+            rec.rejected_reason = "duplicate_url"
+            rejected.append(rec)
             continue
         seen.add(key)
-        unique.append(record)
+        unique.append(rec)
     return unique, rejected
 
 
-def _source_comparison(records: list[ResearchRecord]) -> list[str]:
+def _references(records: list[Record]) -> list[str]:
+    return [f"- {r.title or 'Untitled'} — {r.url}" for r in records] or ["- None."]
+
+
+def _comparison(records: list[Record]) -> list[str]:
     if len(records) < 2:
-        return ["No sources available for comparison."]
+        return ["- No sources available for comparison."]
     ordered = sorted(records, key=lambda r: (r.title.lower(), r.year, r.url))
-    return [f"{ordered[0].title or 'Untitled'} ({ordered[0].year or 'year unavailable'}) vs {ordered[1].title or 'Untitled'} ({ordered[1].year or 'year unavailable'})"]
+    a, b = ordered[0], ordered[1]
+    return [f"- {a.title or 'Untitled'} ({a.year or 'year unavailable'}) vs {b.title or 'Untitled'} ({b.year or 'year unavailable'})"]
 
 
-def _render_report(state: ResearchState) -> str:
-    unique = state.records
-    rejected = state.rejected
-    if not unique:
+def _report(state: State) -> str:
+    total = len(state.records) + len(state.rejected)
+    dupes = sum(1 for r in state.rejected if r.rejected_reason == "duplicate_url")
+    if not state.records:
         return "\n".join([
             "# Research Title",
             "",
@@ -176,38 +175,34 @@ def _render_report(state: ResearchState) -> str:
             "## References",
             "- None.",
         ])
-    dupes = sum(1 for r in rejected if r.rejected_reason == "duplicate_url")
-    findings = [f"- {len(unique)} unique results were available for review."]
+    findings = [f"- {len(state.records)} unique results were available for review."]
     if dupes:
         findings.append(f"- {dupes} duplicate record was rejected." if dupes == 1 else f"- {dupes} duplicate records were rejected.")
-    references = [f"- {rec.title or 'Untitled'} — {rec.url}" for rec in unique]
-    if not references:
-        references = ["- None."]
     return "\n".join([
         "# Research Title",
         "",
         "## Executive Summary",
-        f"Verified observations only: {len(unique)} unique sources retained after duplicate URL removal.",
+        f"Verified observations only: {len(state.records)} unique sources retained after duplicate URL removal.",
         "",
         "## Research Objectives",
         "- Summarize supplied evidence.",
         "- Remove duplicate records while preserving provenance.",
         "",
         "## Methodology",
-        "- Deterministic offline processing of provided JSON results.",
-        "- Duplicate removal, provenance preservation, and evidence-gap checks.",
+        "- Deterministic normalization of result records.",
+        "- Duplicate URLs treated as rejected records.",
         "- No invented scores or citations.",
         "",
         "## Key Findings",
         *findings,
         "",
         "## Data Analysis",
-        f"- Records processed: {len(unique) + len(rejected)}",
-        f"- Unique records: {len(unique)}",
-        f"- Rejected records: {len(rejected)}",
+        f"- Records processed: {total}",
+        f"- Unique records: {len(state.records)}",
+        f"- Rejected records: {len(state.rejected)}",
         "",
         "## Source Comparison",
-        *[f"- {item}" for item in _source_comparison(unique)],
+        *_comparison(state.records),
         "",
         "## Evidence Quality",
         "- Moderate: source metadata only; full-text evidence unavailable.",
@@ -220,43 +215,36 @@ def _render_report(state: ResearchState) -> str:
         "- Provide full-text or richer metadata for deeper analysis.",
         "",
         "## References",
-        *references,
+        *_references(state.records),
     ])
 
 
-def _process_payload(payload: dict[str, Any]) -> str:
-    state = _coerce_state(payload)
+def _process(payload: dict[str, Any]) -> str:
+    state = _state_from(payload.get("state", payload))
     items = payload.get("results")
-    if items is None and _is_mapping(payload.get("state")):
-        nested = payload["state"]
-        state = _coerce_state(nested)
-        items = nested.get("results")
-    if not isinstance(items, list):
-        items = []
-    records = [_record_from_item(item) for item in items]
-    unique, rejected = _deduplicate(records)
-    state.records = unique
-    state.rejected = rejected
-    return _render_report(state)
+    if items is None and isinstance(payload.get("state"), dict):
+        items = payload["state"].get("results")
+    state.records, state.rejected = _collect(items)
+    return _report(state)
 
 
 def main() -> int:
-    raw = _read_stdin().strip()
+    raw = sys.stdin.read().strip()
     if not raw:
         sys.stdout.write(json.dumps({"error": "empty_input"}, ensure_ascii=False, separators=(",", ":")))
         return 0
-    payload = _safe_json_loads(raw)
-    if not _is_mapping(payload):
+    payload = _parse_json(raw)
+    if not isinstance(payload, dict):
         sys.stdout.write(json.dumps({"error": "invalid_json"}, ensure_ascii=False, separators=(",", ":")))
         return 0
     if "results" not in payload and any(k in payload for k in ("question", "research_question", "query")):
-        question = _normalize_text(payload.get("question") or payload.get("research_question") or payload.get("query"))
-        mode = _normalize_text(payload.get("mode") or "standard").lower()
+        question = _text(payload.get("question") or payload.get("research_question") or payload.get("query"))
+        mode = _text(payload.get("mode") or "standard").lower()
         if mode not in SUPPORTED_MODES:
             mode = "standard"
-        sys.stdout.write(json.dumps(_build_tool_request(question, mode), ensure_ascii=False, separators=(",", ":")))
+        sys.stdout.write(json.dumps({"tool": _choose_tool(question, mode), "query": question}, ensure_ascii=False, separators=(",", ":")))
         return 0
-    sys.stdout.write(_process_payload(payload))
+    sys.stdout.write(_process(payload))
     return 0
 
 
